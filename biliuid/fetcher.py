@@ -2,20 +2,25 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
-import urllib.parse
 
 import requests
 
 
-CARD_API_URL = "https://api.bilibili.com/x/web-interface/card?mid={uid}"
+CARD_API_URL = "https://api.bilibili.com/x/web-interface/card"
+SPACE_INFO_API_URL = "https://api.bilibili.com/x/space/acc/info"
+PROFILE_API_URLS = {
+    "card": CARD_API_URL,
+    "space_info": SPACE_INFO_API_URL,
+}
 USER_AGENT = "BiliuidScanner/0.1 low-frequency public-profile-check"
-STOP_HTTP_STATUSES = {403, 412, 429}
+RETRY_HTTP_STATUSES = {403, 412, 429}
 NOT_FOUND_CODES = {-400, -404}
-STOP_API_CODES = {-352, -403, -412, -509, -799}
+RETRY_API_CODES = {-352, -403, -412, -509, -799}
 LIMIT_KEYWORDS = (
     "验证码",
     "访问受限",
     "安全验证",
+    "非法访问",
     "风控",
     "频繁",
     "请求被拦截",
@@ -25,6 +30,7 @@ LIMIT_KEYWORDS = (
     "risk",
     "blocked",
 )
+RETRY_LIMIT_KEYWORDS = LIMIT_KEYWORDS
 
 
 @dataclass(frozen=True)
@@ -34,18 +40,35 @@ class FetchResult:
     should_stop: bool
     nickname: str | None = None
     level: int | None = None
+    following: int | None = None
+    follower: int | None = None
+    retryable: bool = False
+    retry_after_seconds: float | None = None
     reason: str = ""
 
 
 def fetch_nickname(uid: int, timeout: float) -> FetchResult:
-    url = CARD_API_URL.format(uid=urllib.parse.quote(str(uid)))
+    return fetch_profile(uid, timeout, "card")
+
+
+def fetch_profile(uid: int, timeout: float, api_mode: str) -> FetchResult:
+    url = PROFILE_API_URLS.get(api_mode)
+    if url is None:
+        return FetchResult(
+            uid=uid,
+            completed=False,
+            should_stop=True,
+            reason=f"unknown profile_api: {api_mode}",
+        )
 
     try:
         response = requests.get(
             url,
+            params={"mid": uid},
             headers={
                 "User-Agent": USER_AGENT,
                 "Accept": "application/json,text/plain,*/*",
+                "Referer": "https://www.bilibili.com/",
             },
             timeout=timeout,
         )
@@ -59,13 +82,8 @@ def fetch_nickname(uid: int, timeout: float) -> FetchResult:
 
     status = response.status_code
     text = response.text
-    if status in STOP_HTTP_STATUSES:
-        return FetchResult(
-            uid=uid,
-            completed=False,
-            should_stop=True,
-            reason=f"platform returned HTTP {status}",
-        )
+    if status in RETRY_HTTP_STATUSES:
+        return _retryable_result(uid, f"platform returned HTTP {status}")
     if status == 404:
         return FetchResult(uid=uid, completed=True, should_stop=False, reason="not found")
     if status != 200:
@@ -84,12 +102,13 @@ def _from_json_response(uid: int, response: requests.Response) -> FetchResult:
     try:
         payload = response.json()
     except ValueError:
+        if _looks_retry_limited(text):
+            return _retryable_result(
+                uid, "platform returned a temporary rate-limit page"
+            )
         if _looks_limited(text):
-            return FetchResult(
-                uid=uid,
-                completed=False,
-                should_stop=True,
-                reason="platform returned a verification or access-limit page",
+            return _retryable_result(
+                uid, "platform returned a verification or access-limit page"
             )
         return FetchResult(
             uid=uid,
@@ -111,13 +130,17 @@ def _from_json_response(uid: int, response: requests.Response) -> FetchResult:
     if code == 0:
         nickname = _extract_nickname(payload)
         level = _extract_level(payload)
+        following = _extract_following(payload)
+        follower = _extract_follower(payload)
         return FetchResult(
             uid=uid,
             completed=True,
             should_stop=False,
             nickname=nickname,
             level=level,
-            reason=_ok_reason(nickname, level),
+            following=following,
+            follower=follower,
+            reason=_ok_reason(nickname, level, following, follower),
         )
 
     if isinstance(code, int) and code in NOT_FOUND_CODES:
@@ -130,22 +153,30 @@ def _from_json_response(uid: int, response: requests.Response) -> FetchResult:
 
     if (
         isinstance(code, int)
-        and code in STOP_API_CODES
-        or _looks_limited(message)
-        or _looks_limited(text[:1000])
+        and code in RETRY_API_CODES
+        or _looks_retry_limited(message)
+        or _looks_retry_limited(text[:1000])
     ):
-        return FetchResult(
-            uid=uid,
-            completed=False,
-            should_stop=True,
-            reason=message or f"API code {code}",
-        )
+        return _retryable_result(uid, message or f"API code {code}")
+
+    if _looks_limited(message) or _looks_limited(text[:1000]):
+        return _retryable_result(uid, message or f"API code {code}")
 
     return FetchResult(
         uid=uid,
         completed=False,
         should_stop=True,
         reason=message or f"unexpected API code {code}",
+    )
+
+
+def _retryable_result(uid: int, reason: str) -> FetchResult:
+    return FetchResult(
+        uid=uid,
+        completed=False,
+        should_stop=False,
+        retryable=True,
+        reason=reason,
     )
 
 
@@ -172,9 +203,42 @@ def _extract_level(payload: dict[str, Any]) -> int | None:
         ("data", "level"),
     ):
         value = _get_path(payload, path)
-        level = _coerce_level(value)
+        level = _coerce_int(value)
         if level is not None:
             return level
+    return None
+
+
+def _extract_following(payload: dict[str, Any]) -> int | None:
+    return _extract_first_int(
+        payload,
+        (
+            ("data", "following"),
+            ("data", "card", "following"),
+            ("data", "card", "attention"),
+        ),
+    )
+
+
+def _extract_follower(payload: dict[str, Any]) -> int | None:
+    return _extract_first_int(
+        payload,
+        (
+            ("data", "follower"),
+            ("data", "card", "follower"),
+            ("data", "card", "fans"),
+        ),
+    )
+
+
+def _extract_first_int(
+    payload: dict[str, Any], paths: tuple[tuple[str, ...], ...]
+) -> int | None:
+    for path in paths:
+        value = _get_path(payload, path)
+        number = _coerce_int(value)
+        if number is not None:
+            return number
     return None
 
 
@@ -187,7 +251,7 @@ def _get_path(payload: dict[str, Any], path: tuple[str, ...]) -> Any:
     return current
 
 
-def _coerce_level(value: Any) -> int | None:
+def _coerce_int(value: Any) -> int | None:
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
@@ -197,16 +261,31 @@ def _coerce_level(value: Any) -> int | None:
     return None
 
 
-def _ok_reason(nickname: str | None, level: int | None) -> str:
-    if nickname and level is not None:
+def _ok_reason(
+    nickname: str | None,
+    level: int | None,
+    following: int | None,
+    follower: int | None,
+) -> str:
+    missing = []
+    if not nickname:
+        missing.append("nickname")
+    if level is None:
+        missing.append("level")
+    if following is None:
+        missing.append("following")
+    if follower is None:
+        missing.append("follower")
+    if not missing:
         return "ok"
-    if nickname:
-        return "ok without level"
-    if level is not None:
-        return "ok without nickname"
-    return "ok without nickname or level"
+    return "ok without " + ", ".join(missing)
 
 
 def _looks_limited(text: str) -> bool:
     lowered = text.lower()
     return any(keyword.lower() in lowered for keyword in LIMIT_KEYWORDS)
+
+
+def _looks_retry_limited(text: str) -> bool:
+    lowered = text.lower()
+    return any(keyword.lower() in lowered for keyword in RETRY_LIMIT_KEYWORDS)

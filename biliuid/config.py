@@ -22,8 +22,6 @@ class Config:
     uid_end: int
     serial_patterns: tuple[str, ...]
     max_requests_per_run: int
-    min_delay_seconds: float
-    max_delay_seconds: float
     output_csv: Path
     require_level_zero: bool
     scanned_db: Path
@@ -32,6 +30,12 @@ class Config:
     min_suspicious_name_length: int
     max_suspicious_name_length: int
     min_alnum_ratio: float
+    profile_api: str = "space_info"
+    worker_threads: int = 3
+    max_requests_per_second: float = 1.5
+    retry_backoff_seconds: float = 60.0
+    require_following_zero: bool = False
+    require_follower_zero: bool = False
     request_timeout_seconds: float = 10.0
     max_consecutive_failures: int = 3
 
@@ -42,8 +46,6 @@ DEFAULTS: dict[str, Any] = {
     "uid_end": 99999999,
     "serial_patterns": ["555", "888", "666"],
     "max_requests_per_run": 100,
-    "min_delay_seconds": 3,
-    "max_delay_seconds": 6,
     "output_csv": "output.csv",
     "require_level_zero": True,
     "scanned_db": "scanned.sqlite",
@@ -52,20 +54,34 @@ DEFAULTS: dict[str, Any] = {
     "min_suspicious_name_length": 6,
     "max_suspicious_name_length": 20,
     "min_alnum_ratio": 0.8,
+    "profile_api": "space_info",
+    "worker_threads": 3,
+    "max_requests_per_second": 1.5,
+    "retry_backoff_seconds": 60,
+    "require_following_zero": False,
+    "require_follower_zero": False,
     "request_timeout_seconds": 10,
     "max_consecutive_failures": 3,
 }
 
 
+PROFILE_API_MODES = {"card", "space_info"}
+
+
 def load_config(path: str | Path) -> Config:
     config_path = Path(path).expanduser().resolve()
     try:
-        with config_path.open("rb") as file:
-            raw = DEFAULTS | _load_toml(file.read())
+        content = config_path.read_bytes()
     except FileNotFoundError as exc:
         raise ConfigError(f"Config file not found: {config_path}") from exc
+
+    try:
+        user_values = _load_toml(content)
     except ValueError as exc:
         raise ConfigError(f"Invalid TOML in {config_path}: {exc}") from exc
+
+    _validate_known_keys(user_values)
+    raw = DEFAULTS | user_values
 
     base_dir = config_path.parent
     config = Config(
@@ -75,12 +91,6 @@ def load_config(path: str | Path) -> Config:
         serial_patterns=_serial_patterns(raw["serial_patterns"]),
         max_requests_per_run=_int_value(
             raw["max_requests_per_run"], "max_requests_per_run", minimum=1
-        ),
-        min_delay_seconds=_float_value(
-            raw["min_delay_seconds"], "min_delay_seconds", minimum=0
-        ),
-        max_delay_seconds=_float_value(
-            raw["max_delay_seconds"], "max_delay_seconds", minimum=0
         ),
         output_csv=_resolve_path(base_dir, raw["output_csv"], "output_csv"),
         require_level_zero=_bool_value(raw["require_level_zero"], "require_level_zero"),
@@ -101,6 +111,25 @@ def load_config(path: str | Path) -> Config:
         ),
         min_alnum_ratio=_float_value(
             raw["min_alnum_ratio"], "min_alnum_ratio", minimum=0, maximum=1
+        ),
+        profile_api=_profile_api(raw["profile_api"]),
+        worker_threads=_int_value(
+            raw["worker_threads"], "worker_threads", minimum=1, maximum=4
+        ),
+        max_requests_per_second=_float_value(
+            raw["max_requests_per_second"],
+            "max_requests_per_second",
+            minimum=0.1,
+            maximum=4.0,
+        ),
+        retry_backoff_seconds=_float_value(
+            raw["retry_backoff_seconds"], "retry_backoff_seconds", minimum=1
+        ),
+        require_following_zero=_bool_value(
+            raw["require_following_zero"], "require_following_zero"
+        ),
+        require_follower_zero=_bool_value(
+            raw["require_follower_zero"], "require_follower_zero"
         ),
         request_timeout_seconds=_float_value(
             raw["request_timeout_seconds"], "request_timeout_seconds", minimum=0.1
@@ -176,12 +205,17 @@ def _strip_comment(line: str) -> str:
 def _validate_config(config: Config) -> None:
     if config.uid_start > config.uid_end:
         raise ConfigError("uid_start must be less than or equal to uid_end")
-    if config.min_delay_seconds > config.max_delay_seconds:
-        raise ConfigError("min_delay_seconds must be <= max_delay_seconds")
     if config.min_suspicious_name_length > config.max_suspicious_name_length:
         raise ConfigError(
             "min_suspicious_name_length must be <= max_suspicious_name_length"
         )
+
+
+def _validate_known_keys(values: dict[str, Any]) -> None:
+    unknown_keys = sorted(set(values) - set(DEFAULTS))
+    if unknown_keys:
+        keys = ", ".join(unknown_keys)
+        raise ConfigError(f"Unsupported config key(s): {keys}")
 
 
 def _resolve_path(base_dir: Path, value: Any, name: str) -> Path:
@@ -213,11 +247,22 @@ def _serial_patterns(value: Any) -> tuple[str, ...]:
     return tuple(dict.fromkeys(patterns))
 
 
-def _int_value(value: Any, name: str, minimum: int) -> int:
+def _profile_api(value: Any) -> str:
+    if not isinstance(value, str) or value not in PROFILE_API_MODES:
+        modes = ", ".join(sorted(PROFILE_API_MODES))
+        raise ConfigError(f"profile_api must be one of: {modes}")
+    return value
+
+
+def _int_value(
+    value: Any, name: str, minimum: int, maximum: int | None = None
+) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise ConfigError(f"{name} must be an integer")
     if value < minimum:
         raise ConfigError(f"{name} must be >= {minimum}")
+    if maximum is not None and value > maximum:
+        raise ConfigError(f"{name} must be <= {maximum}")
     return value
 
 

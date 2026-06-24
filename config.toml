@@ -19,11 +19,23 @@ serial_patterns = ["111", "222", "333", "444", "555", "666", "777", "888", "999"
 # 达到这个数量后程序会正常退出，避免一次运行时间过长或请求过多
 max_requests_per_run = 200
 
-# 每次请求之间的随机等待秒数范围
-# 程序会在 min_delay_seconds 和 max_delay_seconds 之间随机等待
-# 建议保持低频，不要把间隔设置得太小
-min_delay_seconds = 3
-max_delay_seconds = 6
+# 使用哪个 B 站公开接口
+# card = /x/web-interface/card
+# space_info = /x/space/acc/info，可读取 name/level/following/follower
+profile_api = "card"
+
+# 并发工作线程数
+# 程序限制为 1-4，建议 2-3；不要把这个工具改成高并发冲量脚本
+worker_threads = 4
+
+# 所有 worker 共享的全局请求上限
+# 例如 1.5 表示整体平均每秒最多 1.5 次请求，而不是每个线程各 1.5 次
+max_requests_per_second = 2
+
+# 遇到 -352、-403、-412、-509、-799 或 HTTP 403/412/429 这类平台拦截时
+# 等待多少秒后重试同一个 UID
+# 这类结果不会写入 SQLite，也不会推进到下一个 UID
+retry_backoff_seconds = 60
 
 # 命中疑似昵称规则后追加写入的 CSV 文件
 # CSV 只有两列：uid,nickname
@@ -34,6 +46,12 @@ output_csv = "output.csv"
 # 开启后，昵称疑似但等级不是 Lv0 的账号只会记录到扫描库，不会写入 output_csv
 require_level_zero = true
 
+# 是否要求关注数必须为 0
+require_following_zero = false
+
+# 是否要求粉丝数必须为 0
+require_follower_zero = false
+
 # 已经成功请求过的账号记录数据库
 # 程序用这里判断 UID 是否扫过，CSV 只作查看导出结果用
 scanned_db = "scanned.sqlite"
@@ -42,7 +60,7 @@ scanned_db = "scanned.sqlite"
 export_scanned_csv = true
 
 # 扫描记录导出文件
-# 表头固定为：uid,nickname,level,matched,reason,scanned_at
+# 表头固定为：uid,nickname,level,following,follower,matched,reason,scanned_at
 scanned_csv = "scanned.csv"
 
 # 疑似“大小写字母和数字混合乱码昵称”的最小昵称长度

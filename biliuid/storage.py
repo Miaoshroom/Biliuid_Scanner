@@ -12,6 +12,8 @@ SCANNED_EXPORT_FIELDS = (
     "uid",
     "nickname",
     "level",
+    "following",
+    "follower",
     "matched",
     "reason",
     "scanned_at",
@@ -27,6 +29,8 @@ def init_scanned_db(path: Path) -> None:
                 uid INTEGER PRIMARY KEY,
                 nickname TEXT,
                 level INTEGER,
+                following INTEGER,
+                follower INTEGER,
                 completed INTEGER NOT NULL,
                 matched INTEGER NOT NULL DEFAULT 0,
                 reason TEXT,
@@ -46,6 +50,8 @@ def init_scanned_db(path: Path) -> None:
             ON scanned_accounts(level)
             """
         )
+        _ensure_column(connection, "following", "INTEGER")
+        _ensure_column(connection, "follower", "INTEGER")
 
 
 def has_scanned_uid(db_path: Path, uid: int) -> bool:
@@ -66,6 +72,8 @@ def append_scanned_account(
     completed: bool,
     matched: bool,
     reason: str,
+    following: int | None = None,
+    follower: int | None = None,
 ) -> None:
     init_scanned_db(db_path)
     scanned_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -73,12 +81,15 @@ def append_scanned_account(
         connection.execute(
             """
             INSERT INTO scanned_accounts (
-                uid, nickname, level, completed, matched, reason, scanned_at
+                uid, nickname, level, following, follower,
+                completed, matched, reason, scanned_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(uid) DO UPDATE SET
                 nickname = excluded.nickname,
                 level = excluded.level,
+                following = excluded.following,
+                follower = excluded.follower,
                 completed = excluded.completed,
                 matched = excluded.matched,
                 reason = excluded.reason,
@@ -88,6 +99,8 @@ def append_scanned_account(
                 uid,
                 nickname,
                 level,
+                following,
+                follower,
                 int(completed),
                 int(matched),
                 reason,
@@ -99,8 +112,9 @@ def append_scanned_account(
 def iter_scanned_uids(db_path: Path) -> Iterable[int]:
     if not db_path.exists():
         return
-    init_scanned_db(db_path)
     with _connect(db_path) as connection:
+        if not _table_exists(connection, "scanned_accounts"):
+            return
         cursor = connection.execute("SELECT uid FROM scanned_accounts ORDER BY uid")
         for row in cursor:
             yield int(row["uid"])
@@ -144,7 +158,7 @@ def export_scanned_csv(db_path: Path, csv_path: Path) -> None:
         writer.writeheader()
         rows = connection.execute(
             """
-            SELECT uid, nickname, level, matched, reason, scanned_at
+            SELECT uid, nickname, level, following, follower, matched, reason, scanned_at
             FROM scanned_accounts
             ORDER BY uid
             """
@@ -155,6 +169,10 @@ def export_scanned_csv(db_path: Path, csv_path: Path) -> None:
                     "uid": row["uid"],
                     "nickname": row["nickname"] or "",
                     "level": "" if row["level"] is None else row["level"],
+                    "following": ""
+                    if row["following"] is None
+                    else row["following"],
+                    "follower": "" if row["follower"] is None else row["follower"],
                     "matched": row["matched"],
                     "reason": row["reason"] or "",
                     "scanned_at": row["scanned_at"],
@@ -176,9 +194,10 @@ def migrate_scanned_uids_txt(txt_path: Path, db_path: Path) -> int:
             cursor = connection.execute(
                 """
                 INSERT OR IGNORE INTO scanned_accounts (
-                    uid, nickname, level, completed, matched, reason, scanned_at
+                    uid, nickname, level, following, follower,
+                    completed, matched, reason, scanned_at
                 )
-                VALUES (?, NULL, NULL, 1, 0, ?, ?)
+                VALUES (?, NULL, NULL, NULL, NULL, 1, 0, ?, ?)
                 """,
                 (
                     int(text),
@@ -194,6 +213,32 @@ def _connect(path: Path) -> sqlite3.Connection:
     connection = sqlite3.connect(path)
     connection.row_factory = sqlite3.Row
     return connection
+
+
+def _ensure_column(
+    connection: sqlite3.Connection, column_name: str, column_type: str
+) -> None:
+    columns = {
+        row["name"]
+        for row in connection.execute("PRAGMA table_info(scanned_accounts)")
+    }
+    if column_name not in columns:
+        connection.execute(
+            f"ALTER TABLE scanned_accounts ADD COLUMN {column_name} {column_type}"
+        )
+
+
+def _table_exists(connection: sqlite3.Connection, table_name: str) -> bool:
+    row = connection.execute(
+        """
+        SELECT 1
+        FROM sqlite_master
+        WHERE type = 'table' AND name = ?
+        LIMIT 1
+        """,
+        (table_name,),
+    ).fetchone()
+    return row is not None
 
 
 def _ensure_parent(path: Path) -> None:
