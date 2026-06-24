@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+output.csv
+scanned_uids.txt
+scanned.sqlite
+scanned.csv

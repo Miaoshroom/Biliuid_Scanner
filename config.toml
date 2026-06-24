@@ -1,0 +1,66 @@
+# 要扫描的 UID 位数
+# 例如 [7, 8] 表示只扫描 7 位和 8 位 UID
+# 程序还会同时受下面 uid_start 和 uid_end 限制，不会只按位数无限生成
+# 注意：如果 digit_lengths = [7, 8]，但 uid_end = 1000000，那么实际只剩 1000000 这一个 7 位 UID
+digit_lengths = [6, 8]
+
+# UID 扫描起点和终点，都是闭区间
+# 例如 uid_start = 1000000、uid_end = 99999999 表示只考虑这个范围内的 UID
+uid_start = 100000
+uid_end = 1000000
+
+# UID 中要匹配的连号或特征数字
+# 默认规则是：UID 字符串里包含任意一个 pattern 就算命中
+# 例如 1000555 命中 "555"，1888123 命中 "888"
+# 如果设为 []，表示不按连号过滤，会直接按位数和范围生成候选 UID
+serial_patterns = ["111", "222", "333", "444", "555", "666", "777", "888", "999", "000", "0000"]
+
+# 单次运行最多实际请求多少个 UID
+# 达到这个数量后程序会正常退出，避免一次运行时间过长或请求过多
+max_requests_per_run = 200
+
+# 每次请求之间的随机等待秒数范围
+# 程序会在 min_delay_seconds 和 max_delay_seconds 之间随机等待
+# 建议保持低频，不要把间隔设置得太小
+min_delay_seconds = 3
+max_delay_seconds = 6
+
+# 命中疑似昵称规则后追加写入的 CSV 文件
+# CSV 只有两列：uid,nickname
+# 相对路径会按本 config.toml 所在目录解析
+output_csv = "output.csv"
+
+# 是否要求账号等级必须为 0
+# 开启后，昵称疑似但等级不是 Lv0 的账号只会记录到扫描库，不会写入 output_csv
+require_level_zero = true
+
+# 已经成功请求过的账号记录数据库
+# 程序用这里判断 UID 是否扫过，CSV 只作查看导出结果用
+scanned_db = "scanned.sqlite"
+
+# 是否在运行结束时导出一份csv
+export_scanned_csv = true
+
+# 扫描记录导出文件
+# 表头固定为：uid,nickname,level,matched,reason,scanned_at
+scanned_csv = "scanned.csv"
+
+# 疑似“大小写字母和数字混合乱码昵称”的最小昵称长度
+# 昵称长度小于这个值时不会被认为是疑似目标
+min_suspicious_name_length = 6
+
+# 疑似昵称的最大长度
+# 昵称长度大于这个值时不会被认为是疑似目标
+max_suspicious_name_length = 20
+
+# 昵称中英文字母和数字所占比例阈值
+# 0.8 表示昵称至少 80% 内容需要由英文字母或数字组成
+min_alnum_ratio = 0.8
+
+# 单个请求的超时时间，单位是秒
+# 超时或连接失败不算成功请求，不会写入 scanned_db，留到下次重试
+request_timeout_seconds = 10
+
+# 连续网络失败多少次后停止本次运行
+# 遇到平台限制状态时会立刻停止，不会等到这个次数
+max_consecutive_failures = 3
